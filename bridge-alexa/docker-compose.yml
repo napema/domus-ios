@@ -1,0 +1,15 @@
+services:
+  domus-matter-bridge:
+    build: .
+    container_name: domus-matter-bridge
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./data:/root/.matter
+    environment:
+      BULB_IP: "192.168.1.246"
+      BULB_MAC: "a0:43:b0:47:64:72"
+      BULB_NAME: "Lampadario"
+      MATTER_PORT: "5540"
+      MATTER_PASSCODE: "20202021"
+      MATTER_DISCRIMINATOR: "3840"
