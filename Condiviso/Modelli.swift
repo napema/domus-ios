@@ -197,6 +197,9 @@ struct Luce: Identifiable, Codable, Hashable, Sendable {
     var codiceSwitchTuya: String = "switch_led"
     var schemaTuya: SchemaTuya = .luceV2
     var varianteMagic: VarianteMagicHome = .rgbw
+    var magicCloudEndpointId: String? = nil
+    var magicCloudCookieJSON: String? = nil
+    var magicCloudCapacita: [String: CapacitaMagicHomeCloud]? = nil
 
     var online: Bool = true
     var viaLocale: Bool = false
@@ -339,6 +342,39 @@ struct CredenzialiTuya: Codable, Equatable, Sendable {
         !accessId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !accessSecret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+}
+
+enum RegioneMagicHome: String, Codable, CaseIterable, Identifiable, Sendable {
+    case eu = "eu"
+    case us = "us"
+    case cn = "cn"
+
+    var id: String { rawValue }
+
+    var etichetta: String {
+        switch self {
+        case .eu: return "Europa (predefinito Italia)"
+        case .us: return "Stati Uniti"
+        case .cn: return "Cina"
+        }
+    }
+}
+
+struct CredenzialiMagicHome: Codable, Equatable, Sendable {
+    var regione: RegioneMagicHome = .eu
+    var accessToken: String = ""
+    var refreshToken: String = ""
+    var scadenzaToken: Date = .distantPast
+
+    var configurate: Bool {
+        !accessToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !refreshToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+struct CapacitaMagicHomeCloud: Codable, Hashable, Sendable {
+    var interface: String
+    var proprieta: String
 }
 
 struct ColoreSalvato: Identifiable, Codable, Hashable, Sendable {

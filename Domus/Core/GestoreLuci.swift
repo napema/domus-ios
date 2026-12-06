@@ -16,12 +16,14 @@ final class GestoreLuci: ObservableObject {
 
     @Published var luci: [Luce] = []
     @Published var credenzialiTuya: CredenzialiTuya = CredenzialiTuya()
+    @Published var credenzialiMagicHome: CredenzialiMagicHome = CredenzialiMagicHome()
     @Published var coloriSalvati: [ColoreSalvato] = []
     @Published var routineSveglia: RoutineSveglia = RoutineSveglia()
     @Published var crescendoInCorso = false
     @Published var progressoCrescendo: String = ""
     @Published var scansioneInCorso = false
     @Published var sincronizzazioneTuyaInCorso = false
+    @Published var sincronizzazioneMagicHomeInCorso = false
     @Published var statoScansione: String = ""
     @Published var avviso: Avviso?
     @Published var luceApertaID: String?
@@ -37,6 +39,7 @@ final class GestoreLuci: ObservableObject {
 
     private init() {
         credenzialiTuya = ArchivioCondiviso.caricaCredenzialiTuya()
+        credenzialiMagicHome = ArchivioCondiviso.caricaCredenzialiMagicHome()
         coloriSalvati = ArchivioCondiviso.caricaColoriSalvati()
         routineSveglia = ArchivioCondiviso.caricaRoutineSveglia()
         let salvate = ArchivioCondiviso.caricaLuci()
@@ -279,10 +282,11 @@ final class GestoreLuci: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let cred = self.credenzialiTuya
-            var esito = await ControlloRapido.applica(snapshot, credenzialiTuya: cred)
+            let credMH = self.credenzialiMagicHome
+            var esito = await ControlloRapido.applica(snapshot, credenzialiTuya: cred, credenzialiMagicHome: credMH)
             if snapshot.marca == .tuya && !esito.riuscito {
                 await ProtocolloTuyaCloud.condiviso.invalidaToken()
-                esito = await ControlloRapido.applica(snapshot, credenzialiTuya: cred)
+                esito = await ControlloRapido.applica(snapshot, credenzialiTuya: cred, credenzialiMagicHome: credMH)
             }
             if let i = self.luci.firstIndex(where: { $0.id == id }) {
                 self.luci[i].online = esito.riuscito
@@ -293,11 +297,11 @@ final class GestoreLuci: ObservableObject {
                 ArchivioCondiviso.salvaLuci(self.luci)
             }
             if snapshot.marca == .magicHome && snapshot.varianteMagic == .broadlink && !esito.riuscito {
-                self.mostraAvviso("Lampadina Magic Home bloccata: disattiva «Blocca dispositivo» nell'app Magic Home", errore: true)
+                self.mostraAvviso("Lampadina Magic Home bloccata in LAN: collegala in Impostazioni → Magic Home Cloud", errore: true)
             }
             if snapshot.marca == .tuya && !esito.viaLocale,
                ReteLocale.infoWiFi() != nil,
-               Date().timeIntervalSince(self.ultimoRecuperoTuya) > 120 {
+               Date().timeIntervalSince(self.ultimoRecuperoTuya) > 45 {
                 self.ultimoRecuperoTuya = Date()
                 Task { [weak self] in
                     await self?.riallineaIPLocaliTuyaSilenzioso()
@@ -599,11 +603,28 @@ final class GestoreLuci: ObservableObject {
     }
 
     private func riallineaIPLocaliTuyaSilenzioso() async {
-        guard let wifi = ReteLocale.infoWiFi() else { return }
+        var cambiato = false
+
+        // 1. Aggiorna eventuali local_key ruotate dal Cloud Tuya
+        if credenzialiTuya.configurate,
+           let importate = try? await ProtocolloTuyaCloud.condiviso.importaLuci(credenziali: credenzialiTuya) {
+            for t in importate {
+                if let idx = luci.firstIndex(where: { $0.tuyaId == t.tuyaId }),
+                   let nuovaKey = t.localKey, !nuovaKey.isEmpty,
+                   luci[idx].localKey != nuovaKey {
+                    luci[idx].localKey = nuovaKey
+                    cambiato = true
+                }
+            }
+        }
+
+        guard let wifi = ReteLocale.infoWiFi() else {
+            if cambiato { salva() }
+            return
+        }
         async let annunciTuya = ProtocolloTuyaLocale.ascoltaAnnunciUDP()
         async let ipTCPTuya = Self.scansionaSeWiFi(wifi, porta: 6668)
         let (annunci, ipAperti) = await (annunciTuya, ipTCPTuya)
-        var cambiato = false
 
         for a in annunci {
             if let idx = luci.firstIndex(where: { $0.tuyaId == a.gwId }) {
@@ -675,6 +696,74 @@ final class GestoreLuci: ObservableObject {
         } catch {
             mostraAvviso(error.localizedDescription, errore: true)
         }
+    }
+
+    // MARK: - Sincronizzazione Cloud Magic Home (BroadLink ufficiale, compatibile con Alexa 24/7)
+
+    func collegaESincronizzaMagicHomeCloud(codice: String, regione: RegioneMagicHome) async {
+        sincronizzazioneMagicHomeInCorso = true
+        defer { sincronizzazioneMagicHomeInCorso = false }
+
+        do {
+            let nuoveCred = try await ProtocolloMagicHomeCloud.condiviso.autorizza(codice: codice, regione: regione)
+            credenzialiMagicHome = nuoveCred
+            try await importaESalvaMagicHomeCloud(credenziali: nuoveCred)
+        } catch {
+            mostraAvviso(error.localizedDescription, errore: true)
+        }
+    }
+
+    func sincronizzaMagicHomeCloud() async {
+        guard credenzialiMagicHome.configurate else {
+            mostraAvviso("Incolla prima il codice di autorizzazione da Magic Home", errore: true)
+            return
+        }
+        sincronizzazioneMagicHomeInCorso = true
+        defer { sincronizzazioneMagicHomeInCorso = false }
+
+        do {
+            try await importaESalvaMagicHomeCloud(credenziali: credenzialiMagicHome)
+            credenzialiMagicHome = ArchivioCondiviso.caricaCredenzialiMagicHome()
+        } catch {
+            mostraAvviso(error.localizedDescription, errore: true)
+        }
+    }
+
+    func scollegaMagicHomeCloud() {
+        credenzialiMagicHome = CredenzialiMagicHome()
+        ArchivioCondiviso.salvaCredenzialiMagicHome(credenzialiMagicHome)
+        mostraAvviso("Account Magic Home Cloud scollegato")
+    }
+
+    private func importaESalvaMagicHomeCloud(credenziali: CredenzialiMagicHome) async throws {
+        let importate = try await ProtocolloMagicHomeCloud.condiviso.importaLuci(credenziali: credenziali)
+        if importate.isEmpty {
+            mostraAvviso("Nessuna lampadina trovata sull'account Magic Home collegato", errore: true)
+            return
+        }
+        for m in importate {
+            let macNorm = m.mac?.replacingOccurrences(of: ":", with: "").lowercased()
+            if let idx = luci.firstIndex(where: { esistente in
+                if let ep = m.magicCloudEndpointId, esistente.magicCloudEndpointId == ep { return true }
+                if let macNorm, !macNorm.isEmpty,
+                   let eMac = esistente.mac?.replacingOccurrences(of: ":", with: "").lowercased(),
+                   eMac == macNorm {
+                    return true
+                }
+                return esistente.id == m.id
+            }) {
+                luci[idx].varianteMagic = .broadlink
+                luci[idx].magicCloudEndpointId = m.magicCloudEndpointId
+                luci[idx].magicCloudCookieJSON = m.magicCloudCookieJSON
+                luci[idx].magicCloudCapacita = m.magicCloudCapacita
+                if luci[idx].mac == nil { luci[idx].mac = m.mac }
+                luci[idx].online = true
+            } else {
+                luci.append(m)
+            }
+        }
+        salva()
+        mostraAvviso("Collegate \(importate.count) luci Magic Home Cloud (Alexa + Domus attivi)")
     }
 
     // MARK: - Import / Export JSON (compatibile anche con output TinyTuya `devices.json`)

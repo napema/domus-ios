@@ -175,7 +175,7 @@ enum ProtocolloTuyaLocale {
         let frame = impacchetta55AA(sequenza: 1, comando: 0x07, payload: payload, chiaveHMAC: nil)
         return await sessioneTCPStato(ip: ip, porta: porta) { conn in
             guard let risp = await conn.inviaERicevi(frame, minByte: 20) else { return false }
-            return risp.starts(with: [0x00, 0x00, 0x55, 0xAA])
+            return risp.starts(with: [0x00, 0x00, 0x55, 0xAA]) && risp.count >= 20 && risp.uint32BE(a: 16) == 0
         }
     }
 
@@ -217,7 +217,7 @@ enum ProtocolloTuyaLocale {
             guard let cifrato = CrittografiaTuya.aesECBCifra(chiaro, chiave: chiaveSessione, padding: true) else { return false }
             let pacchetto = impacchetta55AA(sequenza: 3, comando: 0x0D, payload: cifrato, chiaveHMAC: chiaveSessione)
             guard let risp = await conn.inviaERicevi(pacchetto, minByte: 20) else { return false }
-            return risp.starts(with: [0x00, 0x00, 0x55, 0xAA])
+            return risp.starts(with: [0x00, 0x00, 0x55, 0xAA]) && risp.count >= 20 && risp.uint32BE(a: 16) == 0
         }
     }
 
@@ -273,8 +273,10 @@ enum ProtocolloTuyaLocale {
             chiaro.append(Data(repeating: 0, count: 12))
             chiaro.append(json)
             guard let fComando = impacchetta6699(sequenza: 3, comando: 0x0D, payload: chiaro, chiave: chiaveSessione) else { return false }
-            guard let risp = await conn.inviaERicevi(fComando, minByte: 22) else { return false }
-            return risp.starts(with: [0x00, 0x00, 0x66, 0x99])
+            guard let risp = await conn.inviaERicevi(fComando, minByte: 22),
+                  risp.starts(with: [0x00, 0x00, 0x66, 0x99]),
+                  let dec = spacchetta6699(risp, chiave: chiaveSessione) else { return false }
+            return dec.count < 4 || dec.uint32BE(a: 0) == 0
         }
     }
 
@@ -544,18 +546,32 @@ final class CanaleTCP: @unchecked Sendable {
 }
 
 /// Esecutore rapido condiviso tra App e Widget Extension:
-/// per Magic Home usa TCP 5577 locale; per Tuya prova prima la LAN (se ha IP + local_key) e cade automaticamente sul Cloud.
+/// per Magic Home usa LAN (TCP 5577 o BroadLink UDP 80) con fallback automatico su Magic Home Cloud;
+/// per Tuya prova prima la LAN (se ha IP + local_key) e cade automaticamente sul Cloud.
 enum ControlloRapido {
-    static func applica(_ luce: Luce, credenzialiTuya: CredenzialiTuya) async -> (riuscito: Bool, viaLocale: Bool, versioneTuya: String?) {
+    static func applica(
+        _ luce: Luce,
+        credenzialiTuya: CredenzialiTuya,
+        credenzialiMagicHome: CredenzialiMagicHome = ArchivioCondiviso.caricaCredenzialiMagicHome()
+    ) async -> (riuscito: Bool, viaLocale: Bool, versioneTuya: String?) {
         switch luce.marca {
         case .magicHome:
-            let ok: Bool
             if luce.varianteMagic == .broadlink {
-                ok = await ProtocolloBroadLink.applica(luce)
+                if let ip = luce.ip, !ip.isEmpty {
+                    let okLAN = await ProtocolloBroadLink.applica(luce)
+                    if okLAN {
+                        return (true, true, nil)
+                    }
+                }
+                if luce.magicCloudEndpointId != nil && credenzialiMagicHome.configurate {
+                    let okCloud = await ProtocolloMagicHomeCloud.condiviso.inviaStato(luce, credenziali: credenzialiMagicHome)
+                    return (okCloud, false, nil)
+                }
+                return (false, false, nil)
             } else {
-                ok = await ProtocolloMagicHome.applica(luce)
+                let ok = await ProtocolloMagicHome.applica(luce)
+                return (ok, ok, nil)
             }
-            return (ok, ok, nil)
         case .tuya:
             let (okLocale, ver) = await ProtocolloTuyaLocale.applica(luce)
             if okLocale {

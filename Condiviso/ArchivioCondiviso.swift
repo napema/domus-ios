@@ -6,6 +6,7 @@ import WidgetKit
 enum ArchivioCondiviso {
     private static let fileLuci = "luci-domus.json"
     private static let fileTuya = "credenziali-tuya.json"
+    private static let fileMagicHomeCloud = "credenziali-magichome-cloud.json"
     private static let fileColori = "colori-salvati.json"
     private static let fileRoutine = "routine-sveglia.json"
 
@@ -46,6 +47,21 @@ enum ArchivioCondiviso {
 
     static func salvaCredenzialiTuya(_ credenziali: CredenzialiTuya) {
         guard let url = GruppoDomus.file(fileTuya),
+              let dati = try? codificatore.encode(credenziali) else { return }
+        try? dati.write(to: url, options: .atomic)
+    }
+
+    static func caricaCredenzialiMagicHome() -> CredenzialiMagicHome {
+        guard let url = GruppoDomus.file(fileMagicHomeCloud),
+              let dati = try? Data(contentsOf: url),
+              let cred = try? decodificatore.decode(CredenzialiMagicHome.self, from: dati) else {
+            return CredenzialiMagicHome()
+        }
+        return cred
+    }
+
+    static func salvaCredenzialiMagicHome(_ credenziali: CredenzialiMagicHome) {
+        guard let url = GruppoDomus.file(fileMagicHomeCloud),
               let dati = try? codificatore.encode(credenziali) else { return }
         try? dati.write(to: url, options: .atomic)
     }
